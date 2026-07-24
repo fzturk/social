@@ -1,3 +1,5 @@
+import os
+
 from fastapi.testclient import TestClient
 
 from app.main import app, build_content_variants, triage_comment
@@ -20,7 +22,7 @@ def test_admin_settings_can_be_saved() -> None:
     with TestClient(app) as client:
         client.post(
             "/login",
-            data={"email": "admin@local", "password": "change-me"},
+            data={"email": "admin@local", "password": os.environ.get("ADMIN_PASSWORD", "SecureP@ssw0rd123!")},
             follow_redirects=False,
         )
         response = client.post(

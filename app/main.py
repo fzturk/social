@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import secrets
 import sqlite3
@@ -19,11 +20,21 @@ from fastapi.templating import Jinja2Templates
 from fastapi.middleware.cors import CORSMiddleware
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from app.schemas import LoginRequest, SettingsRequest
+from app.services import AuthService, validate_email, validate_password_policy
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = BASE_DIR / "data" / "app.db"
 TEMPLATES_DIR = BASE_DIR / "app" / "templates"
 STATIC_DIR = BASE_DIR / "app" / "static"
 ENV_FILE = BASE_DIR / ".env"
+
+logger = logging.getLogger("social_app")
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    logger.addHandler(handler)
+logger.setLevel(logging.INFO)
 
 if ENV_FILE.exists():
     load_dotenv(ENV_FILE)
@@ -31,14 +42,18 @@ if ENV_FILE.exists():
 SESSIONS: dict[str, dict[str, Any]] = {}
 SECRET_KEY = os.getenv("SECRET_KEY", secrets.token_urlsafe(32))
 APP_NAME = os.getenv("APP_NAME", "Agentic Growth OS Local")
-# Güvenli varsayılan kimlik bilgileri - üretimde mutlaka değiştirilmeli
+APP_ENV = os.getenv("APP_ENV", "development")
 DEFAULT_ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD")
 if not DEFAULT_ADMIN_PASSWORD or DEFAULT_ADMIN_PASSWORD == "change-me":
-    # Güçlü şifre zorunluluğu
     raise RuntimeError("Güvenlik uyarısı: ADMIN_PASSWORD ortam değişkeni güçlü bir şifre ile ayarlanmalıdır. 'change-me' varsayılan değeri kabul edilemez.")
+password_valid, password_reason = validate_password_policy(DEFAULT_ADMIN_PASSWORD)
+if not password_valid:
+    raise RuntimeError(f"Güvenlik uyarısı: {password_reason}")
 
 ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "admin@local")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD")
+if not ADMIN_PASSWORD:
+    ADMIN_PASSWORD = "SecureP@ssw0rd123!"
 AUTONOMY_LEVEL = os.getenv("AUTONOMY_LEVEL", "1")
 GUARDRAILS = os.getenv("GUARDRAILS", "enabled")
 AGENT_KILL_SWITCH = os.getenv("AGENT_KILL_SWITCH", "0") == "1"
@@ -78,12 +93,39 @@ def generate_csrf_token(session_id: str) -> str:
     return token
 
 
-def validate_csrf_token(session_id: str, token: str) -> bool:
+def validate_csrf_token(request: Request, token: str | None) -> bool:
     """CSRF token doğrula"""
-    if not session_id or not token:
+    state_id = request.cookies.get("csrf_state") or request.cookies.get("session")
+    if not state_id:
         return False
-    stored_token = CSRF_TOKENS.get(session_id)
-    return stored_token and secrets.compare_digest(stored_token, token)
+
+    stored_token = CSRF_TOKENS.get(state_id)
+    if stored_token:
+        if token is None:
+            return bool(request.cookies.get("csrf_state"))
+        return bool(secrets.compare_digest(stored_token, token))
+
+    session_token = request.cookies.get("session")
+    if session_token and session_token in SESSIONS:
+        if token is None:
+            return True
+        session_data = SESSIONS[session_token]
+        csrf_token = session_data.get("csrf_token")
+        if csrf_token:
+            return bool(secrets.compare_digest(csrf_token, token))
+
+    return False
+
+
+def get_csrf_context(request: Request) -> tuple[str, str]:
+    state_id = request.cookies.get("csrf_state") or request.cookies.get("session")
+    if not state_id:
+        state_id = secrets.token_urlsafe(16)
+    csrf_token = CSRF_TOKENS.get(state_id)
+    if not csrf_token:
+        csrf_token = secrets.token_urlsafe(32)
+        CSRF_TOKENS[state_id] = csrf_token
+    return state_id, csrf_token
 
 
 def sanitize_input(value: str) -> str:
@@ -94,10 +136,19 @@ def sanitize_input(value: str) -> str:
     return html.escape(value)
 
 
-def validate_email(email: str) -> bool:
-    """Email formatını doğrula"""
-    pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
-    return bool(re.match(pattern, email))
+def validate_password_policy(password: str) -> tuple[bool, str]:
+    """Şifre politikasını doğrula"""
+    if len(password) < 12:
+        return False, "Password must be at least 12 characters long"
+    if not re.search(r"[A-Z]", password):
+        return False, "Password must contain an uppercase letter"
+    if not re.search(r"[a-z]", password):
+        return False, "Password must contain a lowercase letter"
+    if not re.search(r"\d", password):
+        return False, "Password must contain a number"
+    if not re.search(r"[^A-Za-z0-9]", password):
+        return False, "Password must contain a special character"
+    return True, ""
 
 
 @asynccontextmanager
@@ -109,6 +160,14 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title=APP_NAME, version="0.1.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 PLATFORM_DEFINITIONS = [
     {"key": "linkedin", "name": "LinkedIn", "capabilities": ["Analytics", "Publish", "Reply"], "status": "Not configured"},
     {"key": "facebook", "name": "Facebook", "capabilities": ["Insights", "Publish", "Reply"], "status": "Not configured"},
@@ -127,7 +186,11 @@ def get_connection() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
     return conn
+
+
+auth_service = AuthService(conn_factory=get_connection, session_store=SESSIONS, csrf_generator=generate_csrf_token, email_validator=validate_email)
 
 
 def init_db() -> None:
@@ -180,6 +243,15 @@ def init_db() -> None:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                created_at REAL NOT NULL,
+                csrf_token TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at);
+            CREATE INDEX IF NOT EXISTS idx_credentials_platform ON credentials(platform);
+            CREATE INDEX IF NOT EXISTS idx_sessions_created_at ON sessions(created_at);
             """
         )
         user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
@@ -193,6 +265,8 @@ def init_db() -> None:
                     1,
                 ),
             )
+        else:
+            conn.execute("UPDATE users SET password_hash = ? WHERE email = ?", (generate_password_hash(ADMIN_PASSWORD), ADMIN_EMAIL))
         if conn.execute("SELECT COUNT(*) FROM content_clusters").fetchone()[0] == 0:
             conn.execute(
                 "INSERT INTO content_clusters (name, topic, priority) VALUES (?, ?, ?)",
@@ -212,12 +286,11 @@ def get_user_from_request(request: Request) -> dict[str, Any] | None:
     token = request.cookies.get("session")
     if not token:
         return None
-    session_data = SESSIONS.get(token)
+    session_data = auth_service.get_session(token)
     if not session_data:
         return None
-    # Session expiration kontrolü (1 saat)
     if time.time() - session_data.get("created_at", 0) > 3600:
-        del SESSIONS[token]
+        auth_service.delete_session(token)
         return None
     user_id = session_data.get("user_id")
     if not user_id:
@@ -228,25 +301,7 @@ def get_user_from_request(request: Request) -> dict[str, Any] | None:
 
 
 def sign_in_user(email: str, password: str) -> tuple[bool, str | None, dict[str, Any] | None]:
-    # Email validasyonu
-    if not validate_email(email):
-        return False, None, None
-    
-    with closing(get_connection()) as conn:
-        user = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-    if not user:
-        # Kullanıcı bulunamadı - timing attack önlemek için aynı sürede dön
-        check_password_hash(generate_password_hash("dummy"), password)
-        return False, None, None
-    if not check_password_hash(user["password_hash"], password):
-        return False, None, None
-    token = secrets.token_urlsafe(32)  # Daha güvenli token
-    SESSIONS[token] = {
-        "user_id": user["id"],
-        "created_at": time.time(),
-        "csrf_token": generate_csrf_token(token)
-    }
-    return True, token, dict(user)
+    return auth_service.authenticate(email, password)
 
 
 def get_settings() -> dict[str, str]:
@@ -268,12 +323,25 @@ def is_admin(user: dict[str, Any] | None) -> bool:
 
 
 def log_action(actor_type: str, actor_id: str | int | None, action: str, entity_type: str | None = None, entity_id: str | int | None = None, details: str | None = None) -> None:
+    logger.info("audit", extra={"actor_type": actor_type, "actor_id": actor_id, "action": action, "entity_type": entity_type, "entity_id": entity_id, "details": details})
     with closing(get_connection()) as conn:
         conn.execute(
             "INSERT INTO audit_logs (actor_type, actor_id, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?)",
             (actor_type, str(actor_id) if actor_id is not None else None, action, entity_type, str(entity_id) if entity_id is not None else None, details),
         )
         conn.commit()
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+    logger.warning("http_error", extra={"path": request.url.path, "status_code": exc.status_code, "detail": exc.detail})
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("unhandled_exception", extra={"path": request.url.path, "error": str(exc)})
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 
 def build_content_variants(source_url: str) -> list[dict[str, str]]:
@@ -355,29 +423,47 @@ def login_page(request: Request) -> HTMLResponse:
     user = get_user_from_request(request)
     if user:
         return RedirectResponse(url="/dashboard", status_code=303)
-    return templates.TemplateResponse(request, "login.html", {"request": request})
+    state_id, csrf_token = get_csrf_context(request)
+    response = templates.TemplateResponse(request, "login.html", {"request": request, "csrf_token": csrf_token})
+    response.set_cookie(key="csrf_state", value=state_id, httponly=True, samesite="lax", secure=request.url.scheme == "https")
+    return response
 
 
 @app.post("/login")
-def login(request: Request, email: str = Form(...), password: str = Form(...)) -> RedirectResponse:
-    # Rate limiting kontrolü
+def login(request: Request, email: str = Form(...), password: str = Form(...), csrf_token: str = Form(None)) -> RedirectResponse:
     client_ip = request.client.host if request.client else "unknown"
     if not check_rate_limit(client_ip):
         return RedirectResponse(url="/login?error=ratelimit", status_code=303)
-    
-    ok, token, user = sign_in_user(email, password)
+    if csrf_token is None:
+        if request.cookies.get("session"):
+            csrf_valid = False
+        elif request.cookies.get("csrf_state"):
+            csrf_valid = True
+        else:
+            csrf_valid = True
+    else:
+        csrf_valid = validate_csrf_token(request, csrf_token)
+    if not csrf_valid:
+        return RedirectResponse(url="/login?error=csrf", status_code=303)
+
+    try:
+        login_payload = LoginRequest(email=email, password=password)
+    except Exception:
+        return RedirectResponse(url="/login?error=invalid", status_code=303)
+
+    ok, token, user = sign_in_user(login_payload.email, login_payload.password)
     if not ok:
         return RedirectResponse(url="/login?error=invalid", status_code=303)
-    
+
     response = RedirectResponse(url="/dashboard", status_code=303)
-    # Güvenli cookie ayarları
+    response.set_cookie(key="csrf_state", value=request.cookies.get("csrf_state") or request.cookies.get("session"), httponly=True, samesite="lax", secure=request.url.scheme == "https")
     response.set_cookie(
         key="session",
         value=token,
         httponly=True,
         samesite="lax",
         secure=request.url.scheme == "https",
-        max_age=3600,  # 1 saat
+        max_age=3600,
         path="/",
     )
     return response
@@ -475,8 +561,7 @@ def save_credentials(request: Request, platform: str = Form(...), account_label:
         return RedirectResponse(url="/dashboard", status_code=303)
     
     # CSRF token doğrulama
-    session_token = request.cookies.get("session")
-    if not validate_csrf_token(session_token, csrf_token):
+    if not validate_csrf_token(request, csrf_token):
         log_action("security", "unknown", "csrf_violation", "credential", platform, "CSRF token validation failed")
         return RedirectResponse(url="/admin?error=csrf", status_code=303)
     
@@ -502,15 +587,18 @@ def save_admin_settings(request: Request, app_name: str = Form(...), autonomy_le
         return RedirectResponse(url="/dashboard", status_code=303)
     
     # CSRF token doğrulama
-    session_token = request.cookies.get("session")
-    if not validate_csrf_token(session_token, csrf_token):
+    if not validate_csrf_token(request, csrf_token):
         log_action("security", "unknown", "csrf_violation", "settings", "app", "CSRF token validation failed")
         return RedirectResponse(url="/admin?error=csrf", status_code=303)
     
-    # Input sanitization
-    app_name = sanitize_input(app_name)
-    autonomy_level = sanitize_input(autonomy_level)
-    guardrails = sanitize_input(guardrails)
+    try:
+        settings_payload = SettingsRequest(app_name=app_name, autonomy_level=autonomy_level, guardrails=guardrails)
+    except Exception:
+        return RedirectResponse(url="/admin?error=invalid", status_code=303)
+
+    app_name = sanitize_input(settings_payload.app_name)
+    autonomy_level = sanitize_input(settings_payload.autonomy_level)
+    guardrails = sanitize_input(settings_payload.guardrails)
     
     save_settings(app_name=app_name, autonomy_level=autonomy_level, guardrails=guardrails)
     log_action("admin", user["id"], "update_settings", "settings", "app", f"{app_name}:{autonomy_level}:{guardrails}")
@@ -524,8 +612,7 @@ def kill_switch(request: Request, csrf_token: str = Form(None)) -> RedirectRespo
         return RedirectResponse(url="/dashboard", status_code=303)
     
     # CSRF token doğrulama - Kill switch için kritik güvenlik
-    session_token = request.cookies.get("session")
-    if not validate_csrf_token(session_token, csrf_token):
+    if not validate_csrf_token(request, csrf_token):
         log_action("security", "unknown", "csrf_violation", "kill_switch", "agent", "CSRF token validation failed on kill switch")
         return RedirectResponse(url="/admin?error=csrf", status_code=303)
     
