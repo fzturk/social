@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <h2>Comment inbox</h2>
+  <p>The inbox triages comments and highlights legal-risk items that need human approval.</p>
+  <div class="list">
+    {% for comment, triage in comments %}
+    <div class="card">
+      <p><strong>{{ comment }}</strong></p>
+      <p>Intent: {{ triage.intent }} | Risk: {{ triage.risk_score }}</p>
+      <p>{{ triage.suggested_reply }}</p>
+      {% if triage.needs_human_approval %}
+      <p class="alert">{{ triage.suggested_escalation }}</p>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

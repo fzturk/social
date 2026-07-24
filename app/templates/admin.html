@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <h2>Admin panel</h2>
+  <p>Use this view to manage credentials and review audit logs.</p>
+</section>
+<section class="grid two">
+  <div class="card">
+    <h3>Credential entries</h3>
+    <form method="post" action="/admin/credentials">
+      <label>Platform
+        <select name="platform">
+          <option value="linkedin">LinkedIn</option>
+          <option value="facebook">Facebook</option>
+          <option value="instagram">Instagram</option>
+          <option value="x">X</option>
+          <option value="bluesky">Bluesky</option>
+          <option value="pinterest">Pinterest</option>
+          <option value="threads">Threads</option>
+          <option value="tiktok">TikTok</option>
+          <option value="youtube">YouTube</option>
+        </select>
+      </label>
+      <label>Account label
+        <input name="account_label" placeholder="Example account" />
+      </label>
+      <label>Credential payload
+        <textarea name="payload" rows="4" placeholder="Paste API key or secret payload"></textarea>
+      </label>
+      <button type="submit">Save credentials</button>
+    </form>
+  </div>
+  <div class="card">
+    <h3>Audit log</h3>
+    <ul class="list">
+      {% for log in logs %}
+      <li><strong>{{ log.action }}</strong><span>{{ log.details or 'no details' }}</span></li>
+      {% endfor %}
+    </ul>
+  </div>
+</section>
+{% endblock %}

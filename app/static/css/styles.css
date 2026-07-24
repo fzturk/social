@@ -1,0 +1,32 @@
+:root {
+  color-scheme: dark;
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background: #07111f;
+  color: #f3f7ff;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: linear-gradient(135deg, #07111f, #10233f); min-height: 100vh; }
+.topbar { display:flex; justify-content:space-between; align-items:center; padding: 1.25rem 2rem; background: rgba(2,8,23,0.75); backdrop-filter: blur(10px); }
+.topbar h1 { margin:0; font-size:1.2rem; }
+.topbar p { margin:0.2rem 0 0; color:#9bb0cc; }
+nav a { color:#9bb0cc; text-decoration:none; margin-left: 1rem; }
+main { max-width: 1160px; margin: 0 auto; padding: 2rem; }
+.card { background: rgba(10,18,37,0.9); border: 1px solid rgba(255,255,255,0.08); border-radius: 18px; padding: 1.25rem; box-shadow: 0 20px 40px rgba(0,0,0,0.2); }
+.centered { max-width: 480px; margin: 3rem auto; }
+.hero { display:flex; justify-content:space-between; align-items:center; gap: 1rem; margin-bottom: 1rem; }
+.eyebrow { text-transform: uppercase; letter-spacing: 0.2em; color:#66d9ef; font-size:0.8rem; }
+.grid { display:grid; gap:1rem; margin-top:1rem; }
+.grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+label { display:flex; flex-direction:column; gap:0.35rem; margin-bottom:0.8rem; font-weight:600; }
+input, textarea, select, button { padding:0.75rem 0.8rem; border-radius: 12px; border:1px solid #334155; background:#0f172a; color:#fff; }
+button { background:#2563eb; cursor:pointer; font-weight:700; }
+.alert { padding:0.75rem; background:#7f1d1d; border-radius: 12px; margin-bottom: 1rem; }
+.pill-box { display:flex; gap:0.6rem; flex-wrap:wrap; }
+.pill { background:#1d4ed8; padding:0.5rem 0.7rem; border-radius:999px; }
+.list { list-style:none; padding:0; margin:0; display:grid; gap:0.6rem; }
+.list li { display:flex; justify-content:space-between; gap:1rem; border-bottom:1px solid rgba(255,255,255,0.08); padding-bottom:0.6rem; }
+.list span { color:#91a8c7; }
+.calendar-placeholder { display:grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap:0.6rem; margin-top:1rem; }
+.day, .task { background:#10233f; padding:0.8rem; border-radius:12px; min-height:72px; }
+.task { background:#1e3a8a; }
+@media (max-width: 900px) { .grid.two { grid-template-columns: 1fr; } .hero { flex-direction:column; align-items:flex-start; } }

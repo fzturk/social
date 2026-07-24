@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card centered">
+  <h2>Secure local login</h2>
+  <p>Use the default admin account on first launch. Update credentials in the environment if needed.</p>
+  {% if request.query_params.get('error') == 'invalid' %}
+    <div class="alert">Invalid email or password.</div>
+  {% endif %}
+  <form method="post" action="/login">
+    <label>Email
+      <input type="email" name="email" required />
+    </label>
+    <label>Password
+      <input type="password" name="password" required />
+    </label>
+    <button type="submit">Sign in</button>
+  </form>
+</section>
+{% endblock %}

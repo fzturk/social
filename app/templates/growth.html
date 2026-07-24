@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <h2>Growth planner</h2>
+  <p>Use this planner to turn article clusters into a sustainable series of content and retention tasks.</p>
+  <ul class="list">
+    {% for item in plan %}
+    <li><strong>{{ item.title }}</strong><span>{{ item.why }}</span></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

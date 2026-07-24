@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero card">
+  <div>
+    <p class="eyebrow">Welcome back</p>
+    <h2>{{ user.email }}</h2>
+    <p>Configure platform credentials locally to activate publishing, analytics and approval workflows.</p>
+  </div>
+  <div class="pill-box">
+    <div class="pill">Role: {{ user.role }}</div>
+    <div class="pill">Agent: Suggestion only</div>
+  </div>
+</section>
+<section class="grid two">
+  <div class="card">
+    <h3>Platform status</h3>
+    <ul class="list">
+      {% for platform in platforms %}
+      <li>
+        <strong>{{ platform.name }}</strong>
+        <span>{{ platform.status }}</span>
+        {% if platform.account_label %}
+          <small>{{ platform.account_label }}</small>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  <div class="card">
+    <h3>Growth KPIs</h3>
+    <ul class="list">
+      {% for metric in metrics %}
+      <li><strong>{{ metric.name }}</strong><span>{{ metric.value }}</span></li>
+      {% endfor %}
+    </ul>
+  </div>
+</section>
+<section class="grid two">
+  <div class="card">
+    <h3>Content clusters</h3>
+    <ul class="list">
+      {% for cluster in clusters %}
+      <li><strong>{{ cluster.name }}</strong><span>{{ cluster.topic }}</span></li>
+      {% endfor %}
+    </ul>
+  </div>
+  <div class="card">
+    <h3>Recent tasks</h3>
+    <ul class="list">
+      {% for post in posts %}
+      <li><strong>{{ post.platform }}</strong><span>{{ post.status }}</span></li>
+      {% endfor %}
+    </ul>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <h2>Website health checks</h2>
+  <p>This module checks the site for operational issues without relying on mock data.</p>
+  <ul class="list">
+    {% for check in checks %}
+    <li><strong>{{ check.name }}</strong><span>{{ check.status }}</span><small>{{ check.detail }}</small></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

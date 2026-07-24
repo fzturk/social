@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <h2>Post composer</h2>
+  <p>Generate platform-specific variants from a single source URL while keeping the workflow human-approved.</p>
+  <div class="grid two">
+    {% for variant in variants %}
+    <div class="card">
+      <h3>{{ variant.platform }}</h3>
+      <p><strong>{{ variant.title }}</strong></p>
+      <p>{{ variant.body }}</p>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}
