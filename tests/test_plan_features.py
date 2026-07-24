@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
-from app.main import app, build_content_variants, triage_comment
+from app.main import app
+from app.services.business import build_content_variants, triage_comment
 
 
 def test_build_content_variants_returns_platform_variants() -> None:
