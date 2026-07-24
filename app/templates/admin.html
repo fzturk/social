@@ -2,9 +2,35 @@
 {% block content %}
 <section class="card">
   <h2>Admin panel</h2>
-  <p>Use this view to manage credentials and review audit logs.</p>
+  <p>Use this view to manage credentials, adjust operating settings, and review audit logs.</p>
 </section>
 <section class="grid two">
+  <div class="card">
+    <h3>Operating settings</h3>
+    <form method="post" action="/admin/settings">
+      <label>App name
+        <input name="app_name" value="{{ app_name }}" />
+      </label>
+      <label>Autonomy level
+        <select name="autonomy_level">
+          <option value="1" {% if autonomy_level == '1' %}selected{% endif %}>Level 1</option>
+          <option value="2" {% if autonomy_level == '2' %}selected{% endif %}>Level 2</option>
+          <option value="3" {% if autonomy_level == '3' %}selected{% endif %}>Level 3</option>
+        </select>
+      </label>
+      <label>Guardrails
+        <select name="guardrails">
+          <option value="enabled" {% if guardrails == 'enabled' %}selected{% endif %}>Enabled</option>
+          <option value="review" {% if guardrails == 'review' %}selected{% endif %}>Human review required</option>
+          <option value="disabled" {% if guardrails == 'disabled' %}selected{% endif %}>Disabled</option>
+        </select>
+      </label>
+      <button type="submit">Save settings</button>
+    </form>
+    <form method="post" action="/admin/kill-switch" style="margin-top: 0.75rem;">
+      <button type="submit">Stop agent actions</button>
+    </form>
+  </div>
   <div class="card">
     <h3>Credential entries</h3>
     <form method="post" action="/admin/credentials">

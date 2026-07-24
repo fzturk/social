@@ -2,9 +2,11 @@ import json
 import os
 import secrets
 import sqlite3
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from typing import Any
+
+from dotenv import load_dotenv
 
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
@@ -16,13 +18,30 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = BASE_DIR / "data" / "app.db"
 TEMPLATES_DIR = BASE_DIR / "app" / "templates"
 STATIC_DIR = BASE_DIR / "app" / "static"
+ENV_FILE = BASE_DIR / ".env"
 
-app = FastAPI(title="Agentic Growth OS Local", version="0.1.0")
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
-templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+if ENV_FILE.exists():
+    load_dotenv(ENV_FILE)
 
 SESSIONS: dict[str, int] = {}
-SECRET_KEY = os.getenv("SECRET_KEY", "local-dev-secret")
+SECRET_KEY = os.getenv("SECRET_KEY", "change-me-in-prod")
+APP_NAME = os.getenv("APP_NAME", "Agentic Growth OS Local")
+ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "admin@local")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "change-me")
+AUTONOMY_LEVEL = os.getenv("AUTONOMY_LEVEL", "1")
+GUARDRAILS = os.getenv("GUARDRAILS", "enabled")
+AGENT_KILL_SWITCH = os.getenv("AGENT_KILL_SWITCH", "0") == "1"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title=APP_NAME, version="0.1.0", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 PLATFORM_DEFINITIONS = [
     {"key": "linkedin", "name": "LinkedIn", "capabilities": ["Analytics", "Publish", "Reply"], "status": "Not configured"},
     {"key": "facebook", "name": "Facebook", "capabilities": ["Insights", "Publish", "Reply"], "status": "Not configured"},
@@ -90,6 +109,10 @@ def init_db() -> None:
                 scheduled_at TEXT,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             """
         )
         user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
@@ -97,8 +120,8 @@ def init_db() -> None:
             conn.execute(
                 "INSERT INTO users (email, password_hash, role, is_active) VALUES (?, ?, ?, ?)",
                 (
-                    os.getenv("ADMIN_EMAIL", "admin@local"),
-                    generate_password_hash(os.getenv("ADMIN_PASSWORD", "change-me")),
+                    ADMIN_EMAIL,
+                    generate_password_hash(ADMIN_PASSWORD),
                     "owner",
                     1,
                 ),
@@ -108,12 +131,11 @@ def init_db() -> None:
                 "INSERT INTO content_clusters (name, topic, priority) VALUES (?, ?, ?)",
                 ("Equipment rental agreement", "Legal templates", "high"),
             )
+        conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('app_name', ?)", (APP_NAME,))
+        conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('autonomy_level', ?)", (AUTONOMY_LEVEL,))
+        conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('guardrails', ?)", (GUARDRAILS,))
+        conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('agent_kill_switch', ?)", ("1" if AGENT_KILL_SWITCH else "0",))
         conn.commit()
-
-
-@app.on_event("startup")
-def startup_event() -> None:
-    init_db()
 
 
 init_db()
@@ -141,6 +163,20 @@ def sign_in_user(email: str, password: str) -> tuple[bool, str | None, dict[str,
     token = secrets.token_urlsafe(24)
     SESSIONS[token] = user["id"]
     return True, token, dict(user)
+
+
+def get_settings() -> dict[str, str]:
+    with closing(get_connection()) as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    return {row["key"]: row["value"] for row in rows}
+
+
+def save_settings(app_name: str, autonomy_level: str, guardrails: str) -> None:
+    with closing(get_connection()) as conn:
+        conn.execute("INSERT INTO settings (key, value) VALUES ('app_name', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (app_name,))
+        conn.execute("INSERT INTO settings (key, value) VALUES ('autonomy_level', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (autonomy_level,))
+        conn.execute("INSERT INTO settings (key, value) VALUES ('guardrails', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (guardrails,))
+        conn.commit()
 
 
 def is_admin(user: dict[str, Any] | None) -> bool:
@@ -244,14 +280,20 @@ def login(request: Request, email: str = Form(...), password: str = Form(...)) -
     if not ok:
         return RedirectResponse(url="/login?error=invalid", status_code=303)
     response = RedirectResponse(url="/dashboard", status_code=303)
-    response.set_cookie(key="session", value=token, httponly=True, samesite="lax")
+    response.set_cookie(
+        key="session",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=request.url.scheme == "https",
+    )
     return response
 
 
 @app.get("/logout")
 def logout() -> RedirectResponse:
     response = RedirectResponse(url="/login", status_code=303)
-    response.delete_cookie("session")
+    response.delete_cookie("session", path="/")
     return response
 
 
@@ -277,10 +319,12 @@ def dashboard(request: Request) -> HTMLResponse:
         else:
             platform_rows.append({**definition, "status": "Not configured", "account_label": ""})
 
+    settings = get_settings()
     context = {
         "request": request,
         "user": user,
         "platforms": platform_rows,
+        "app_name": settings.get("app_name", APP_NAME),
         "clusters": [dict(cluster) for cluster in clusters],
         "posts": [dict(post) for post in posts],
         "metrics": [
@@ -303,11 +347,16 @@ def admin(request: Request) -> HTMLResponse:
         credentials = conn.execute("SELECT * FROM credentials ORDER BY platform").fetchall()
         logs = conn.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT 10").fetchall()
 
+    settings = get_settings()
     context = {
         "request": request,
         "user": user,
         "credentials": [dict(row) for row in credentials],
         "logs": [dict(row) for row in logs],
+        "app_name": settings.get("app_name", APP_NAME),
+        "autonomy_level": settings.get("autonomy_level", AUTONOMY_LEVEL),
+        "guardrails": settings.get("guardrails", GUARDRAILS),
+        "agent_kill_switch": settings.get("agent_kill_switch", "1" if AGENT_KILL_SWITCH else "0"),
     }
     return templates.TemplateResponse(request, "admin.html", context)
 
@@ -326,6 +375,28 @@ def save_credentials(request: Request, platform: str = Form(...), account_label:
         )
         conn.commit()
     log_action("admin", user["id"], "save_credentials", "credential", platform, f"{platform}:{account_label}")
+    return RedirectResponse(url="/admin", status_code=303)
+
+
+@app.post("/admin/settings")
+def save_admin_settings(request: Request, app_name: str = Form(...), autonomy_level: str = Form("1"), guardrails: str = Form("enabled")) -> RedirectResponse:
+    user = get_user_from_request(request)
+    if not user or not is_admin(user):
+        return RedirectResponse(url="/dashboard", status_code=303)
+    save_settings(app_name=app_name, autonomy_level=autonomy_level, guardrails=guardrails)
+    log_action("admin", user["id"], "update_settings", "settings", "app", f"{app_name}:{autonomy_level}:{guardrails}")
+    return RedirectResponse(url="/admin", status_code=303)
+
+
+@app.post("/admin/kill-switch")
+def kill_switch(request: Request) -> RedirectResponse:
+    user = get_user_from_request(request)
+    if not user or not is_admin(user):
+        return RedirectResponse(url="/dashboard", status_code=303)
+    with closing(get_connection()) as conn:
+        conn.execute("INSERT INTO settings (key, value) VALUES ('agent_kill_switch', '1') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+        conn.commit()
+    log_action("admin", user["id"], "stop_agent", "agent", "all", "Agent stopped via kill switch")
     return RedirectResponse(url="/admin", status_code=303)
 
 
