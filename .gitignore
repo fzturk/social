@@ -1,5 +1,16 @@
-.env
+```
+# Python
 __pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Database
+data/app.db
+
+# Testing
 .pytest_cache/
-*.py[cod]
-data/
+
+# Logs
+*.log
+```
