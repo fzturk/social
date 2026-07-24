@@ -2,16 +2,21 @@ import json
 import os
 import secrets
 import sqlite3
+import time
+import html
+import re
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from typing import Any
+from functools import wraps
 
 from dotenv import load_dotenv
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, Form, Request, Response, HTTPException, status
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from fastapi.middleware.cors import CORSMiddleware
 from werkzeug.security import check_password_hash, generate_password_hash
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -23,14 +28,76 @@ ENV_FILE = BASE_DIR / ".env"
 if ENV_FILE.exists():
     load_dotenv(ENV_FILE)
 
-SESSIONS: dict[str, int] = {}
-SECRET_KEY = os.getenv("SECRET_KEY", "change-me-in-prod")
+SESSIONS: dict[str, dict[str, Any]] = {}
+SECRET_KEY = os.getenv("SECRET_KEY", secrets.token_urlsafe(32))
 APP_NAME = os.getenv("APP_NAME", "Agentic Growth OS Local")
+# Güvenli varsayılan kimlik bilgileri - üretimde mutlaka değiştirilmeli
+DEFAULT_ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD")
+if not DEFAULT_ADMIN_PASSWORD or DEFAULT_ADMIN_PASSWORD == "change-me":
+    # Güçlü şifre zorunluluğu
+    raise RuntimeError("Güvenlik uyarısı: ADMIN_PASSWORD ortam değişkeni güçlü bir şifre ile ayarlanmalıdır. 'change-me' varsayılan değeri kabul edilemez.")
+
 ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "admin@local")
-ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "change-me")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD")
 AUTONOMY_LEVEL = os.getenv("AUTONOMY_LEVEL", "1")
 GUARDRAILS = os.getenv("GUARDRAILS", "enabled")
 AGENT_KILL_SWITCH = os.getenv("AGENT_KILL_SWITCH", "0") == "1"
+
+# Rate limiting için basit implementasyon
+RATE_LIMIT_STORE: dict[str, list[float]] = {}
+RATE_LIMIT_WINDOW = 60  # saniye
+RATE_LIMIT_MAX_REQUESTS = 10  # pencere başına maksimum istek
+
+# CSRF token yönetimi
+CSRF_TOKENS: dict[str, str] = {}
+
+
+def check_rate_limit(client_ip: str) -> bool:
+    """Rate limiting kontrolü"""
+    current_time = time.time()
+    if client_ip not in RATE_LIMIT_STORE:
+        RATE_LIMIT_STORE[client_ip] = []
+    
+    # Eski istekleri temizle
+    RATE_LIMIT_STORE[client_ip] = [
+        t for t in RATE_LIMIT_STORE[client_ip] 
+        if current_time - t < RATE_LIMIT_WINDOW
+    ]
+    
+    if len(RATE_LIMIT_STORE[client_ip]) >= RATE_LIMIT_MAX_REQUESTS:
+        return False
+    
+    RATE_LIMIT_STORE[client_ip].append(current_time)
+    return True
+
+
+def generate_csrf_token(session_id: str) -> str:
+    """CSRF token oluştur"""
+    token = secrets.token_urlsafe(32)
+    CSRF_TOKENS[session_id] = token
+    return token
+
+
+def validate_csrf_token(session_id: str, token: str) -> bool:
+    """CSRF token doğrula"""
+    if not session_id or not token:
+        return False
+    stored_token = CSRF_TOKENS.get(session_id)
+    return stored_token and secrets.compare_digest(stored_token, token)
+
+
+def sanitize_input(value: str) -> str:
+    """XSS önleme için kullanıcı girdisini temizle"""
+    if not isinstance(value, str):
+        return value
+    # HTML entity encoding
+    return html.escape(value)
+
+
+def validate_email(email: str) -> bool:
+    """Email formatını doğrula"""
+    pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+    return bool(re.match(pattern, email))
 
 
 @asynccontextmanager
@@ -145,7 +212,14 @@ def get_user_from_request(request: Request) -> dict[str, Any] | None:
     token = request.cookies.get("session")
     if not token:
         return None
-    user_id = SESSIONS.get(token)
+    session_data = SESSIONS.get(token)
+    if not session_data:
+        return None
+    # Session expiration kontrolü (1 saat)
+    if time.time() - session_data.get("created_at", 0) > 3600:
+        del SESSIONS[token]
+        return None
+    user_id = session_data.get("user_id")
     if not user_id:
         return None
     with closing(get_connection()) as conn:
@@ -154,14 +228,24 @@ def get_user_from_request(request: Request) -> dict[str, Any] | None:
 
 
 def sign_in_user(email: str, password: str) -> tuple[bool, str | None, dict[str, Any] | None]:
+    # Email validasyonu
+    if not validate_email(email):
+        return False, None, None
+    
     with closing(get_connection()) as conn:
         user = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
     if not user:
+        # Kullanıcı bulunamadı - timing attack önlemek için aynı sürede dön
+        check_password_hash(generate_password_hash("dummy"), password)
         return False, None, None
     if not check_password_hash(user["password_hash"], password):
         return False, None, None
-    token = secrets.token_urlsafe(24)
-    SESSIONS[token] = user["id"]
+    token = secrets.token_urlsafe(32)  # Daha güvenli token
+    SESSIONS[token] = {
+        "user_id": user["id"],
+        "created_at": time.time(),
+        "csrf_token": generate_csrf_token(token)
+    }
     return True, token, dict(user)
 
 
@@ -276,16 +360,25 @@ def login_page(request: Request) -> HTMLResponse:
 
 @app.post("/login")
 def login(request: Request, email: str = Form(...), password: str = Form(...)) -> RedirectResponse:
-    ok, token, _ = sign_in_user(email, password)
+    # Rate limiting kontrolü
+    client_ip = request.client.host if request.client else "unknown"
+    if not check_rate_limit(client_ip):
+        return RedirectResponse(url="/login?error=ratelimit", status_code=303)
+    
+    ok, token, user = sign_in_user(email, password)
     if not ok:
         return RedirectResponse(url="/login?error=invalid", status_code=303)
+    
     response = RedirectResponse(url="/dashboard", status_code=303)
+    # Güvenli cookie ayarları
     response.set_cookie(
         key="session",
         value=token,
         httponly=True,
         samesite="lax",
         secure=request.url.scheme == "https",
+        max_age=3600,  # 1 saat
+        path="/",
     )
     return response
 
@@ -320,6 +413,12 @@ def dashboard(request: Request) -> HTMLResponse:
             platform_rows.append({**definition, "status": "Not configured", "account_label": ""})
 
     settings = get_settings()
+    # CSRF token al
+    session_token = request.cookies.get("session")
+    csrf_token = ""
+    if session_token and session_token in SESSIONS:
+        csrf_token = SESSIONS[session_token].get("csrf_token", "")
+    
     context = {
         "request": request,
         "user": user,
@@ -333,6 +432,7 @@ def dashboard(request: Request) -> HTMLResponse:
             {"name": "Newsletter signups", "value": "No data — connect platform"},
             {"name": "Affiliate clicks", "value": "No data — connect platform"},
         ],
+        "csrf_token": csrf_token,
     }
     return templates.TemplateResponse(request, "dashboard.html", context)
 
@@ -348,6 +448,12 @@ def admin(request: Request) -> HTMLResponse:
         logs = conn.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT 10").fetchall()
 
     settings = get_settings()
+    # CSRF token al
+    session_token = request.cookies.get("session")
+    csrf_token = ""
+    if session_token and session_token in SESSIONS:
+        csrf_token = SESSIONS[session_token].get("csrf_token", "")
+    
     context = {
         "request": request,
         "user": user,
@@ -357,16 +463,27 @@ def admin(request: Request) -> HTMLResponse:
         "autonomy_level": settings.get("autonomy_level", AUTONOMY_LEVEL),
         "guardrails": settings.get("guardrails", GUARDRAILS),
         "agent_kill_switch": settings.get("agent_kill_switch", "1" if AGENT_KILL_SWITCH else "0"),
+        "csrf_token": csrf_token,
     }
     return templates.TemplateResponse(request, "admin.html", context)
 
 
 @app.post("/admin/credentials")
-def save_credentials(request: Request, platform: str = Form(...), account_label: str = Form(""), payload: str = Form("")) -> RedirectResponse:
+def save_credentials(request: Request, platform: str = Form(...), account_label: str = Form(""), payload: str = Form(""), csrf_token: str = Form(None)) -> RedirectResponse:
     user = get_user_from_request(request)
     if not user or not is_admin(user):
         return RedirectResponse(url="/dashboard", status_code=303)
-
+    
+    # CSRF token doğrulama
+    session_token = request.cookies.get("session")
+    if not validate_csrf_token(session_token, csrf_token):
+        log_action("security", "unknown", "csrf_violation", "credential", platform, "CSRF token validation failed")
+        return RedirectResponse(url="/admin?error=csrf", status_code=303)
+    
+    # Input sanitization
+    platform = sanitize_input(platform)
+    account_label = sanitize_input(account_label) if account_label else ""
+    
     status = "configured" if payload.strip() else "not_configured"
     with closing(get_connection()) as conn:
         conn.execute(
@@ -379,20 +496,39 @@ def save_credentials(request: Request, platform: str = Form(...), account_label:
 
 
 @app.post("/admin/settings")
-def save_admin_settings(request: Request, app_name: str = Form(...), autonomy_level: str = Form("1"), guardrails: str = Form("enabled")) -> RedirectResponse:
+def save_admin_settings(request: Request, app_name: str = Form(...), autonomy_level: str = Form("1"), guardrails: str = Form("enabled"), csrf_token: str = Form(None)) -> RedirectResponse:
     user = get_user_from_request(request)
     if not user or not is_admin(user):
         return RedirectResponse(url="/dashboard", status_code=303)
+    
+    # CSRF token doğrulama
+    session_token = request.cookies.get("session")
+    if not validate_csrf_token(session_token, csrf_token):
+        log_action("security", "unknown", "csrf_violation", "settings", "app", "CSRF token validation failed")
+        return RedirectResponse(url="/admin?error=csrf", status_code=303)
+    
+    # Input sanitization
+    app_name = sanitize_input(app_name)
+    autonomy_level = sanitize_input(autonomy_level)
+    guardrails = sanitize_input(guardrails)
+    
     save_settings(app_name=app_name, autonomy_level=autonomy_level, guardrails=guardrails)
     log_action("admin", user["id"], "update_settings", "settings", "app", f"{app_name}:{autonomy_level}:{guardrails}")
     return RedirectResponse(url="/admin", status_code=303)
 
 
 @app.post("/admin/kill-switch")
-def kill_switch(request: Request) -> RedirectResponse:
+def kill_switch(request: Request, csrf_token: str = Form(None)) -> RedirectResponse:
     user = get_user_from_request(request)
     if not user or not is_admin(user):
         return RedirectResponse(url="/dashboard", status_code=303)
+    
+    # CSRF token doğrulama - Kill switch için kritik güvenlik
+    session_token = request.cookies.get("session")
+    if not validate_csrf_token(session_token, csrf_token):
+        log_action("security", "unknown", "csrf_violation", "kill_switch", "agent", "CSRF token validation failed on kill switch")
+        return RedirectResponse(url="/admin?error=csrf", status_code=303)
+    
     with closing(get_connection()) as conn:
         conn.execute("INSERT INTO settings (key, value) VALUES ('agent_kill_switch', '1') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
         conn.commit()

@@ -6,12 +6,18 @@
   {% if request.query_params.get('error') == 'invalid' %}
     <div class="alert">Invalid email or password.</div>
   {% endif %}
+  {% if request.query_params.get('error') == 'ratelimit' %}
+    <div class="alert">Too many login attempts. Please wait a minute and try again.</div>
+  {% endif %}
+  {% if request.query_params.get('error') == 'csrf' %}
+    <div class="alert">Security error. Please refresh and try again.</div>
+  {% endif %}
   <form method="post" action="/login">
     <label>Email
-      <input type="email" name="email" required />
+      <input type="email" name="email" required autocomplete="email" />
     </label>
     <label>Password
-      <input type="password" name="password" required />
+      <input type="password" name="password" required autocomplete="current-password" />
     </label>
     <button type="submit">Sign in</button>
   </form>

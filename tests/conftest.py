@@ -1,5 +1,9 @@
+import os
 import sys
 from pathlib import Path
+
+# Set the admin password before importing app
+os.environ["ADMIN_PASSWORD"] = "SecureP@ssw0rd123!"
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
