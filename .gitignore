@@ -4,37 +4,26 @@ __pycache__/
 *.pyc
 *.pyo
 *.pyd
-.Python
-env/
-venv/
+
+# Environment
 .venv/
-pip-log.txt
-pip-delete-this-directory.txt
-.tox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
+venv/
+.env
+.env.local
+*.env.*
+
+# Logs
 *.log
-.git/modules/
-.DS_Store
-.hg/
-.hgignore
-.hgcheck
-.mypy_cache/
-.pytest_cache/
-.___jb_tmp___/
-.___jb_old___/
 
-# Database
-data/app.db
+# Temporary files
+*.tmp
+*.swp
 
-# Development
+# Editors
 .vscode/
 .idea/
-*.swp
-*.swo
-*.tmp
+
+# Build artifacts
+dist/
+build/
 ```

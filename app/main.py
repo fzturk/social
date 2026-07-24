@@ -47,9 +47,48 @@ AGENT_KILL_SWITCH = os.getenv("AGENT_KILL_SWITCH", "0") == "1"
 RATE_LIMIT_STORE: dict[str, list[float]] = {}
 RATE_LIMIT_WINDOW = 60  # saniye
 RATE_LIMIT_MAX_REQUESTS = 10  # pencere başına maksimum istek
+RATE_LIMIT_CLEANUP_INTERVAL = 300  # 5 dakikada bir temizlik
 
 # CSRF token yönetimi
 CSRF_TOKENS: dict[str, str] = {}
+
+# Settings cache - performansı artırmak için
+_SETTINGS_CACHE: dict[str, str] | None = None
+_SETTINGS_CACHE_TIME: float = 0
+_SETTINGS_CACHE_TTL = 60  # 60 saniye cache TTL
+
+# Session cleanup için son temizlik zamanı
+_LAST_SESSION_CLEANUP: float = 0
+_SESSION_CLEANUP_INTERVAL = 300  # 5 dakika
+
+
+def _cleanup_old_sessions() -> None:
+    """Eski session'ları temizle - memory leak önleme"""
+    global _LAST_SESSION_CLEANUP
+    current_time = time.time()
+    if current_time - _LAST_SESSION_CLEANUP < _SESSION_CLEANUP_INTERVAL:
+        return
+    
+    expired_sessions = [
+        token for token, data in SESSIONS.items()
+        if current_time - data.get("created_at", 0) > 3600
+    ]
+    for token in expired_sessions:
+        SESSIONS.pop(token, None)
+        CSRF_TOKENS.pop(token, None)
+    
+    _LAST_SESSION_CLEANUP = current_time
+
+
+def _cleanup_rate_limit_store() -> None:
+    """Rate limit store'dan eski verileri temizle"""
+    current_time = time.time()
+    expired_ips = [
+        ip for ip, timestamps in RATE_LIMIT_STORE.items()
+        if not any(current_time - t < RATE_LIMIT_WINDOW for t in timestamps)
+    ]
+    for ip in expired_ips:
+        RATE_LIMIT_STORE.pop(ip, None)
 
 
 def check_rate_limit(client_ip: str) -> bool:
@@ -63,6 +102,10 @@ def check_rate_limit(client_ip: str) -> bool:
         t for t in RATE_LIMIT_STORE[client_ip] 
         if current_time - t < RATE_LIMIT_WINDOW
     ]
+    
+    # Periyodik olarak tüm store'u temizle
+    if current_time % RATE_LIMIT_CLEANUP_INTERVAL < 1:
+        _cleanup_rate_limit_store()
     
     if len(RATE_LIMIT_STORE[client_ip]) >= RATE_LIMIT_MAX_REQUESTS:
         return False
@@ -84,6 +127,30 @@ def validate_csrf_token(session_id: str, token: str) -> bool:
         return False
     stored_token = CSRF_TOKENS.get(session_id)
     return stored_token and secrets.compare_digest(stored_token, token)
+
+
+def get_settings_cached() -> dict[str, str]:
+    """Cache'lenmiş settings - performansı artırmak için"""
+    global _SETTINGS_CACHE, _SETTINGS_CACHE_TIME
+    current_time = time.time()
+    
+    # Cache geçerli mi?
+    if _SETTINGS_CACHE is not None and current_time - _SETTINGS_CACHE_TIME < _SETTINGS_CACHE_TTL:
+        return _SETTINGS_CACHE
+    
+    # Cache miss - DB'den oku
+    with closing(get_connection()) as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    _SETTINGS_CACHE = {row["key"]: row["value"] for row in rows}
+    _SETTINGS_CACHE_TIME = current_time
+    return _SETTINGS_CACHE
+
+
+def invalidate_settings_cache() -> None:
+    """Settings cache'i geçersiz kıl"""
+    global _SETTINGS_CACHE, _SETTINGS_CACHE_TIME
+    _SETTINGS_CACHE = None
+    _SETTINGS_CACHE_TIME = 0
 
 
 def sanitize_input(value: str) -> str:
@@ -212,12 +279,17 @@ def get_user_from_request(request: Request) -> dict[str, Any] | None:
     token = request.cookies.get("session")
     if not token:
         return None
+    
+    # Periyodik session temizliği
+    _cleanup_old_sessions()
+    
     session_data = SESSIONS.get(token)
     if not session_data:
         return None
     # Session expiration kontrolü (1 saat)
     if time.time() - session_data.get("created_at", 0) > 3600:
-        del SESSIONS[token]
+        SESSIONS.pop(token, None)
+        CSRF_TOKENS.pop(token, None)
         return None
     user_id = session_data.get("user_id")
     if not user_id:
@@ -250,9 +322,8 @@ def sign_in_user(email: str, password: str) -> tuple[bool, str | None, dict[str,
 
 
 def get_settings() -> dict[str, str]:
-    with closing(get_connection()) as conn:
-        rows = conn.execute("SELECT key, value FROM settings").fetchall()
-    return {row["key"]: row["value"] for row in rows}
+    """Settings'i DB'den oku - cache kullanarak"""
+    return get_settings_cached()
 
 
 def save_settings(app_name: str, autonomy_level: str, guardrails: str) -> None:
@@ -261,6 +332,8 @@ def save_settings(app_name: str, autonomy_level: str, guardrails: str) -> None:
         conn.execute("INSERT INTO settings (key, value) VALUES ('autonomy_level', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (autonomy_level,))
         conn.execute("INSERT INTO settings (key, value) VALUES ('guardrails', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (guardrails,))
         conn.commit()
+    # Cache'i geçersiz kıl
+    invalidate_settings_cache()
 
 
 def is_admin(user: dict[str, Any] | None) -> bool:
