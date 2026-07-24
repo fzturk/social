@@ -15,7 +15,6 @@ from app.main import (
     save_settings,
     sign_in_user,
     log_action,
-    get_user_from_request,
 )
 
 
