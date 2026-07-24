@@ -1,0 +1,35 @@
+"""Core module initialization."""
+
+from app.core.config import (
+    BASE_DIR,
+    DB_PATH,
+    TEMPLATES_DIR,
+    STATIC_DIR,
+    SECRET_KEY,
+    APP_NAME,
+    ADMIN_EMAIL,
+    ADMIN_PASSWORD,
+    AUTONOMY_LEVEL,
+    GUARDRAILS,
+    AGENT_KILL_SWITCH,
+    RATE_LIMIT_WINDOW,
+    RATE_LIMIT_MAX_REQUESTS,
+    SESSION_EXPIRATION_SECONDS,
+)
+
+__all__ = [
+    "BASE_DIR",
+    "DB_PATH",
+    "TEMPLATES_DIR",
+    "STATIC_DIR",
+    "SECRET_KEY",
+    "APP_NAME",
+    "ADMIN_EMAIL",
+    "ADMIN_PASSWORD",
+    "AUTONOMY_LEVEL",
+    "GUARDRAILS",
+    "AGENT_KILL_SWITCH",
+    "RATE_LIMIT_WINDOW",
+    "RATE_LIMIT_MAX_REQUESTS",
+    "SESSION_EXPIRATION_SECONDS",
+]
