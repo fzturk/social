@@ -1,9 +1,26 @@
 services:
   web:
-    image: python:3.12-slim
-    working_dir: /app
-    volumes:
-      - .:/app
+    build: .
+    image: agentic-growth-os:latest
+    container_name: agentic-growth-os
+    restart: unless-stopped
     ports:
       - "8080:8080"
-    command: sh -c "pip install -r requirements.txt && uvicorn app.main:app --host 0.0.0.0 --port 8080"
+    volumes:
+      - ./data:/app/data
+      - ./.env:/app/.env:ro
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONDONTWRITEBYTECODE=1
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8080/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      - app-network
+
+networks:
+  app-network:
+    driver: bridge

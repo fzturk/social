@@ -18,23 +18,21 @@ nosetests.xml
 coverage.xml
 *.cover
 *.log
-.git/modules/
-.DS_Store
-.hg/
-.hgignore
-.hgcheck
-.mypy_cache/
+.git*
 .pytest_cache/
-.___jb_tmp___/
-.___jb_old___/
+.hypothesis/
 
 # Database
 data/app.db
 
-# Development
-.vscode/
-.idea/
-*.swp
-*.swo
-*.tmp
+# Environment
+.env
+.env.local
+.env.*
+
+# Dependencies
+node_modules/
+target/
+.gradle/
+.mypy_cache/
 ```
