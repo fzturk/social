@@ -17,11 +17,11 @@ def test_login_and_dashboard_flow() -> None:
 
     login_response = client.post(
         "/login",
-        data={"email": "admin@local", "password": "change-me"},
+        data={"email": "admin@local", "password": "SecureP@ssw0rd123!"},
         follow_redirects=False,
     )
     assert login_response.status_code == 303
-    assert "session" in login_response.headers["set-cookie"]
+    assert "session" in login_response.headers.get("set-cookie", "")
 
     dashboard_response = client.get("/dashboard", follow_redirects=False)
     assert dashboard_response.status_code == 200
